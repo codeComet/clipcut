@@ -2108,8 +2108,8 @@ async function drawSettings() {
           "Works with Business and Creator Instagram accounts linked to a Facebook Page. Until Meta reviews your app, only people with a role on the app can connect."],
         tiktok: ["https://developers.tiktok.com/apps", "TikTok for Developers",
           ["Create an app and add <b>Login Kit</b> and <b>Content Posting API</b> with Direct Post turned on.",
-           "Add the address below as a redirect URI, with the scopes <b>user.info.basic</b> and <b>video.publish</b>.", "Paste the Client key and Client secret here."],
-          "Until TikTok reviews your app, clips are posted as private: only the account owner sees them."]};
+           "Add the address below as a redirect URI, with the scopes <b>user.info.basic</b>, <b>video.publish</b> and <b>video.upload</b>.", "Paste the Client key and Client secret here."],
+          "Until TikTok audits your app for Direct Post, clips arrive in your TikTok inbox as drafts: open TikTok and tap Post."]};
       const card = (pf, name, logo, bg, desc) => {
         const accs = mine(pf), st = setup?.[pf], open = S.setupOpen === pf, g = GUIDE[pf];
         const act = (ok[pf] ? `<a class="btn sm primary" href="/oauth/${pf}/start">${ic("plus")}${accs.length ? "Add another" : "Connect"}</a>`

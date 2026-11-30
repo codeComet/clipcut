@@ -82,8 +82,13 @@ def post(url, data=None, json=None, headers=None, params=None, timeout=None, con
         if lv != "SELF_ONLY" and not tt["audited"]:
             return R(403, {"error": {"code": "unaudited_client_can_only_post_to_private_accounts", "message": "private only"}})
         return R(200, {"data": {"publish_id": "v_pub_1", "upload_url": "https://open-upload.tiktokapis.com/video/?upload_id=1"}, "error": {"code": "ok"}})
+    if url.endswith("/post/publish/inbox/video/init/"):
+        tt["inbox"] = json
+        return R(200, {"data": {"publish_id": "v_inbox_1", "upload_url": "https://open-upload.tiktokapis.com/video/?upload_id=2"}, "error": {"code": "ok"}})
     if url.endswith("/post/publish/status/fetch/"):
         tt["status"] += 1
+        if json["publish_id"] == "v_inbox_1":
+            return R(200, {"data": {"status": "SEND_TO_USER_INBOX" if tt["status"] >= 2 else "PROCESSING_UPLOAD"}, "error": {"code": "ok"}})
         if tt["status"] < 2:
             return R(200, {"data": {"status": "PROCESSING_UPLOAD"}, "error": {"code": "ok"}})
         return R(200, {"data": {"status": "PUBLISH_COMPLETE", "publicaly_available_post_id": [7300] if tt["audited"] else []}, "error": {"code": "ok"}})
@@ -159,7 +164,7 @@ with ctx.as_user(user.id):
     accounts.remove("ig_17999")
 loc, back = connect(b, "tiktok")
 q = parse_qs(loc.query)
-check("TikTok: TikTok's own page, asking to post", (loc.netloc, q["client_key"][0], q["scope"][0]), ("www.tiktok.com", "awtiktokkey123", "user.info.basic,video.publish"))
+check("TikTok: TikTok's own page, asking to post", (loc.netloc, q["client_key"][0], q["scope"][0]), ("www.tiktok.com", "awtiktokkey123", "user.info.basic,video.publish,video.upload"))
 check("TikTok: connected", "connected=tiktok" in back.headers["location"])
 accs = {x["platform"]: x for x in b.get("/api/accounts").json()}
 check("all three accounts are listed with their names", (accs["youtube"]["name"], accs["instagram"]["name"], accs["tiktok"]["name"]),
@@ -211,8 +216,13 @@ with ctx.as_user(user.id):
     check("TikTok: an app not yet reviewed posts privately instead of failing", (tt["init"]["post_info"]["privacy_level"], url), ("SELF_ONLY", ""))
     check("TikTok: the whole file in one piece, with the right range", (len(uploads), uploads[0][2]["Content-Range"]), (1, "bytes 0-5999/6000"))
     check("TikTok: the account says why posts are private", "private" in accounts.get(ttacc["id"]).get("detail", ""))
+    acc = accounts.get(ttacc["id"]); acc["scope"] = "user.info.basic,video.publish,video.upload"; accounts._put(acc)
+    uploads.clear(); tt.update(audited=False, status=0, inbox=None)
+    rid, url = accounts.tiktok_upload(accounts.get(ttacc["id"]), jd / "clip01.mp4", "My caption", "public")
+    check("TikTok: not reviewed, with the inbox permission: a draft in the TikTok inbox", (rid, url, tt["inbox"]["source_info"]["video_size"], len(uploads)), ("v_inbox_1", "", 6000, 1))
+    check("TikTok: the account says to finish posting in TikTok", "inbox" in accounts.get(ttacc["id"]).get("detail", ""))
     tt.update(audited=True, status=0)
-    rid, url = accounts.tiktok_upload(ttacc, jd / "clip01.mp4", "My caption", "public")
+    rid, url = accounts.tiktok_upload(accounts.get(ttacc["id"]), jd / "clip01.mp4", "My caption", "public")
     check("TikTok: once reviewed, public, with the video's link", (tt["init"]["post_info"]["privacy_level"], url),
           ("PUBLIC_TO_EVERYONE", "https://www.tiktok.com/@streamerclips/video/7300"))
     check("TikTok: big files go in pieces, the last taking the rest", accounts._tt_chunks(150_000_123), (10_000_000, 15))

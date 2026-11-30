@@ -34,7 +34,7 @@ IG_SCOPES = "instagram_business_basic,instagram_business_content_publish"
 # The permissions come from the login configuration, whose id is saved with the app: Login for Business needs one.
 FB = "https://graph.facebook.com/v21.0"
 TT = "https://open.tiktokapis.com/v2"
-TT_SCOPES = "user.info.basic,video.publish"
+TT_SCOPES = "user.info.basic,video.publish,video.upload"   # video.upload: drafts in the TikTok inbox
 PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok"}
 
 
@@ -541,10 +541,11 @@ def _tt_tokens(form: dict) -> dict:
 
 def _tiktok_finish(code: str) -> dict:
     tok = _tt_tokens({"code": code, "grant_type": "authorization_code", "redirect_uri": redirect_for("tiktok")})
-    if "video.publish" not in str(tok.get("scope", "")):
+    scope = str(tok.get("scope", ""))
+    if "video.publish" not in scope and "video.upload" not in scope:
         raise ValueError("ClipCut needs permission to post videos. Connect again and allow posting.")
     acc = {"id": f"tt_{tok['open_id']}", "platform": "tiktok", "name": "TikTok account", "added": time.time(),
-           "open_id": tok["open_id"], "access_token": tok["access_token"], "refresh_token": tok["refresh_token"],
+           "open_id": tok["open_id"], "scope": scope, "access_token": tok["access_token"], "refresh_token": tok["refresh_token"],
            "expires": time.time() + int(tok.get("expires_in", 7200)) - 120}
     try:
         info = _tiktok_creator(acc)
@@ -588,6 +589,50 @@ def _tt_chunks(size: int) -> tuple:
     return 10_000_000, size // 10_000_000
 
 
+def _tt_send(box: dict, path: Path, chunk: int, count: int):
+    """Upload the file to the address TikTok handed out, in the pieces it was told about."""
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        for n in range(count):
+            first = n * chunk
+            last = size - 1 if n == count - 1 else first + chunk - 1
+            part = f.read(last - first + 1)
+            r = httpx.put(box["upload_url"], content=part, timeout=900, headers={
+                "Content-Type": "video/mp4", "Content-Length": str(len(part)), "Content-Range": f"bytes {first}-{last}/{size}"})
+            if r.status_code not in (200, 201, 206):
+                raise RuntimeError(f"Uploading to TikTok failed ({r.status_code}): {r.text[:200]}")
+
+
+def _tt_wait(acc, publish_id: str, done: tuple) -> dict:
+    for _ in range(120):
+        st = _tt_post(acc, "/post/publish/status/fetch/", {"publish_id": publish_id}, "Checking the TikTok post")
+        if st.get("status") in done:
+            return st
+        if st.get("status") == "FAILED":
+            raise RuntimeError(f"TikTok did not publish the video: {st.get('fail_reason') or 'no reason given'}")
+        time.sleep(5)
+    raise RuntimeError("TikTok took too long to publish the video.")
+
+
+def tiktok_inbox(acc, path: Path):
+    """Send the clip to the account's TikTok inbox as a draft: the owner taps Post in the app (and adds the caption,
+    which this route cannot carry). Works before TikTok has audited the app for direct posting."""
+    size = path.stat().st_size
+    chunk, count = _tt_chunks(size)
+    box = _tt_post(acc, "/post/publish/inbox/video/init/", {
+        "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}},
+        "Sending the clip to the TikTok inbox")
+    _tt_send(box, path, chunk, count)
+    _tt_wait(acc, box["publish_id"], ("SEND_TO_USER_INBOX", "PUBLISH_COMPLETE"))
+    if acc.get("detail") != TT_INBOX_NOTE:
+        acc["detail"] = TT_INBOX_NOTE
+        _put(acc)
+    return box["publish_id"], ""
+
+
+TT_INBOX_NOTE = "Clips arrive in your TikTok inbox as drafts: open TikTok, tap the notification and post (paste the caption)"
+
+
 def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
     info = _tiktok_creator(acc)
     options = info.get("privacy_level_options") or ["SELF_ONLY"]
@@ -605,29 +650,20 @@ def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
     try:
         box = init(level)
     except RuntimeError as e:
-        # A TikTok app that has not passed TikTok's review can only post privately: post privately, and say so.
-        if "unaudited" not in str(getattr(e, "code", "")) or level == "SELF_ONLY" or "SELF_ONLY" not in options:
+        if "unaudited" not in str(getattr(e, "code", "")):
             raise
+        # TikTok has not audited this server's app for direct posting: such apps may only post to private accounts.
+        # With the inbox permission, the clip goes to the TikTok inbox as a draft instead (public once posted there).
+        if "video.upload" in acc.get("scope", ""):
+            return tiktok_inbox(acc, path)
+        if level == "SELF_ONLY" or "SELF_ONLY" not in options:
+            raise RuntimeError("TikTok only lets this server's app post to private accounts until TikTok audits it. "
+                               "Add video.upload to the app in TikTok for Developers and connect TikTok again: "
+                               "clips then arrive in your TikTok inbox as drafts.") from e
         level, note = "SELF_ONLY", "Posted as private: this server's TikTok app hasn't passed TikTok's review yet."
         box = init(level)
-    with path.open("rb") as f:
-        for n in range(count):
-            first = n * chunk
-            last = size - 1 if n == count - 1 else first + chunk - 1
-            part = f.read(last - first + 1)
-            r = httpx.put(box["upload_url"], content=part, timeout=900, headers={
-                "Content-Type": "video/mp4", "Content-Length": str(len(part)), "Content-Range": f"bytes {first}-{last}/{size}"})
-            if r.status_code not in (200, 201, 206):
-                raise RuntimeError(f"Uploading to TikTok failed ({r.status_code}): {r.text[:200]}")
-    for _ in range(120):
-        st = _tt_post(acc, "/post/publish/status/fetch/", {"publish_id": box["publish_id"]}, "Checking the TikTok post")
-        if st.get("status") == "PUBLISH_COMPLETE":
-            break
-        if st.get("status") == "FAILED":
-            raise RuntimeError(f"TikTok did not publish the video: {st.get('fail_reason') or 'no reason given'}")
-        time.sleep(5)
-    else:
-        raise RuntimeError("TikTok took too long to publish the video.")
+    _tt_send(box, path, chunk, count)
+    st = _tt_wait(acc, box["publish_id"], ("PUBLISH_COMPLETE",))
     ids = st.get("publicaly_available_post_id") or st.get("publicly_available_post_id") or []
     user = info.get("creator_username") or ""
     url = f"https://www.tiktok.com/@{user}/video/{ids[0]}" if ids and user else ""
