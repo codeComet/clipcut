@@ -633,17 +633,58 @@ def tiktok_inbox(acc, path: Path):
 TT_INBOX_NOTE = "Clips arrive in your TikTok inbox as drafts: open TikTok, tap the notification and post (paste the caption)"
 
 
-def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
+def tiktok_info(acc) -> dict:
+    """What TikTok's posting rules say the post page must show and offer, read fresh from TikTok."""
+    i = _tiktok_creator(acc)
+    return {"nickname": i.get("creator_nickname") or "", "username": i.get("creator_username") or "",
+            "avatar": i.get("creator_avatar_url") or "", "privacy_options": i.get("privacy_level_options") or [],
+            "comment_disabled": bool(i.get("comment_disabled")), "duet_disabled": bool(i.get("duet_disabled")),
+            "stitch_disabled": bool(i.get("stitch_disabled")), "max_seconds": i.get("max_video_post_duration_sec")}
+
+
+TT_LEVELS = ("PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY")
+
+
+def tiktok_choice(raw) -> dict:
+    """The choices made on the TikTok post page, checked. TikTok's rules: the person picks who can watch (no default),
+    turns comments, duets and stitches on themselves, and says whether it is promotional or a paid partnership."""
+    if not isinstance(raw, dict):
+        raise ValueError("Choose the TikTok settings first.")
+    level = str(raw.get("privacy_level") or "")
+    if level not in TT_LEVELS:
+        raise ValueError("Choose who can watch the TikTok post.")
+    out = {"title": str(raw.get("title") or "")[:2200], "privacy_level": level,
+           **{k: raw.get(k) is True for k in ("allow_comment", "allow_duet", "allow_stitch", "brand_organic", "brand_content")}}
+    if raw.get("disclose") is True and not (out["brand_organic"] or out["brand_content"]):
+        raise ValueError("You said the post promotes a brand: tick Your brand, Branded content, or both.")
+    if out["brand_content"] and level == "SELF_ONLY":
+        raise ValueError("Branded content can't be private on TikTok. Choose who can watch again.")
+    return out
+
+
+def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public", tt: dict | None = None):
+    """With `tt` (chosen on the TikTok post page) it posts straight to the profile. Without it (automatic posts,
+    scripts), TikTok's rules leave no one to make those choices, so the clip goes to the TikTok inbox as a draft."""
+    if tt is None and "video.upload" in acc.get("scope", ""):
+        return tiktok_inbox(acc, path)
     info = _tiktok_creator(acc)
     options = info.get("privacy_level_options") or ["SELF_ONLY"]
     level = next((p for p in TT_PRIVACY.get(privacy, ["SELF_ONLY"]) if p in options), "SELF_ONLY" if "SELF_ONLY" in options else options[0])
     size = path.stat().st_size
     chunk, count = _tt_chunks(size)
 
+    if tt:
+        if tt["privacy_level"] not in options:
+            raise RuntimeError("That TikTok account no longer offers the chosen 'who can watch'. Post it again.")
+        level = tt["privacy_level"]
+
     def init(lv):
+        chosen = {"title": tt["title"], "disable_comment": not tt["allow_comment"], "disable_duet": not tt["allow_duet"],
+                  "disable_stitch": not tt["allow_stitch"], "brand_organic_toggle": tt["brand_organic"],
+                  "brand_content_toggle": tt["brand_content"]} if tt else {
+                  "title": caption[:2200], "disable_duet": False, "disable_comment": False, "disable_stitch": False}
         return _tt_post(acc, "/post/publish/video/init/", {
-            "post_info": {"title": caption[:2200], "privacy_level": lv, "disable_duet": False, "disable_comment": False,
-                          "disable_stitch": False, "video_cover_timestamp_ms": 1000},
+            "post_info": {**chosen, "privacy_level": lv, "video_cover_timestamp_ms": 1000},
             "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk, "total_chunk_count": count}},
             "Starting the TikTok post")
     note = ""
@@ -656,7 +697,7 @@ def tiktok_upload(acc, path: Path, caption: str, privacy: str = "public"):
         # With the inbox permission, the clip goes to the TikTok inbox as a draft instead (public once posted there).
         if "video.upload" in acc.get("scope", ""):
             return tiktok_inbox(acc, path)
-        if level == "SELF_ONLY" or "SELF_ONLY" not in options:
+        if tt or level == "SELF_ONLY" or "SELF_ONLY" not in options:
             raise RuntimeError("TikTok only lets this server's app post to private accounts until TikTok audits it. "
                                "Add video.upload to the app in TikTok for Developers and connect TikTok again: "
                                "clips then arrive in your TikTok inbox as drafts.") from e

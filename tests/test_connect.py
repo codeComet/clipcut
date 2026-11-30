@@ -221,14 +221,46 @@ with ctx.as_user(user.id):
     rid, url = accounts.tiktok_upload(accounts.get(ttacc["id"]), jd / "clip01.mp4", "My caption", "public")
     check("TikTok: not reviewed, with the inbox permission: a draft in the TikTok inbox", (rid, url, tt["inbox"]["source_info"]["video_size"], len(uploads)), ("v_inbox_1", "", 6000, 1))
     check("TikTok: the account says to finish posting in TikTok", "inbox" in accounts.get(ttacc["id"]).get("detail", ""))
-    tt.update(audited=True, status=0)
+    tt.update(audited=True, status=0, inbox=None)
     rid, url = accounts.tiktok_upload(accounts.get(ttacc["id"]), jd / "clip01.mp4", "My caption", "public")
-    check("TikTok: once reviewed, public, with the video's link", (tt["init"]["post_info"]["privacy_level"], url),
-          ("PUBLIC_TO_EVERYONE", "https://www.tiktok.com/@streamerclips/video/7300"))
+    check("TikTok: an automatic post (no choices made on the page) goes to the inbox, even once reviewed", (rid, tt["inbox"] is not None), ("v_inbox_1", True))
+    # the TikTok post page: the person's own choices, checked
+    def choice(**k):
+        try:
+            return accounts.tiktok_choice(k)
+        except ValueError as e:
+            return str(e)
+    check("TikTok page: who can watch has no default", "who can watch" in choice(title="t"))
+    check("TikTok page: interactions are off unless ticked", {k: v for k, v in choice(privacy_level="PUBLIC_TO_EVERYONE").items() if k.startswith("allow")},
+          {"allow_comment": False, "allow_duet": False, "allow_stitch": False})
+    check("TikTok page: disclosing needs Your brand or Branded content", "tick" in choice(privacy_level="PUBLIC_TO_EVERYONE", disclose=True))
+    check("TikTok page: branded content can't be private", "private" in choice(privacy_level="SELF_ONLY", disclose=True, brand_content=True))
+    picked = choice(title="Big jump", privacy_level="PUBLIC_TO_EVERYONE", allow_comment=True, disclose=True, brand_organic=True)
+    tt.update(status=0)
+    rid, url = accounts.tiktok_upload(accounts.get(ttacc["id"]), jd / "clip01.mp4", "My caption", "public", picked)
+    pi = tt["init"]["post_info"]
+    check("TikTok page: once reviewed, posted straight to the profile with exactly what was chosen",
+          (pi["title"], pi["privacy_level"], pi["disable_comment"], pi["disable_duet"], pi["disable_stitch"], pi["brand_organic_toggle"], pi["brand_content_toggle"], url),
+          ("Big jump", "PUBLIC_TO_EVERYONE", False, True, True, True, False, "https://www.tiktok.com/@streamerclips/video/7300"))
+    tt.update(audited=False, status=0, inbox=None)
+    rid, url = accounts.tiktok_upload(accounts.get(ttacc["id"]), jd / "clip01.mp4", "My caption", "public", picked)
+    check("TikTok page: before the review, the same post goes to the inbox instead", (rid, tt["inbox"] is not None), ("v_inbox_1", True))
+    from studio import posting
+    made = posting.enqueue({"id": "job-12345678", "creator": None}, {"id": "clip01", "title": "x"}, [ttacc["id"]], tiktok={ttacc["id"]: picked})
+    check("TikTok page: the choices are kept on the queued post", made and made[0].get("tt") == picked)
+    made = posting.enqueue({"id": "job-12345678", "creator": None}, {"id": "clip02", "title": "x"}, [ttacc["id"]])
+    check("TikTok page: an automatic post carries no choices", made and "tt" not in made[0])
+    tt.update(audited=True)
     check("TikTok: big files go in pieces, the last taking the rest", accounts._tt_chunks(150_000_123), (10_000_000, 15))
     acc = accounts.get(ttacc["id"]); acc["expires"] = 0; accounts._put(acc)
     accounts._tt_token(accounts.get(ttacc["id"]))
     check("TikTok: an old sign-in is renewed, and the new refresh token kept", accounts.get(ttacc["id"])["refresh_token"], "tt-refresh-2")
+
+# the TikTok post page through the server: the account's details, and the choices kept on the post
+info = b.get(f"/api/accounts/{accs['tiktok']['id']}/tiktok").json()
+check("TikTok page: the account's name and its options come from TikTok", (info["username"], info["privacy_options"][0]), ("streamerclips", "PUBLIC_TO_EVERYONE"))
+check("TikTok page: someone else can't read my TikTok account", a.get(f"/api/accounts/{accs['tiktok']['id']}/tiktok").status_code, 404)
+check("TikTok page: an Instagram account has no TikTok details", b.get(f"/api/accounts/{accs['instagram']['id']}/tiktok").status_code, 404)
 
 print("ALL PASSED" if not fails else f"{len(fails)} failed")
 import shutil; db.engine.dispose(); shutil.rmtree(os.environ["CLIPCUT_DATA"], ignore_errors=True)

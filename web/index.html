@@ -231,6 +231,9 @@ label.sw small{display:block;color:var(--dim);font-size:12px;font-weight:400}
 label.ck{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 13px;border-radius:var(--r);cursor:pointer;background:var(--card);border:1px solid var(--line-2);font-weight:500}
 label.ck:has(input:checked){background:var(--brand-soft);border-color:var(--brand-line);color:var(--brand-ink)}
 label.ck input{accent-color:var(--brand);margin:0}
+label.ck.off{opacity:.45;cursor:not-allowed}
+.tt.card{padding:14px;margin:6px 0;display:flex;flex-direction:column;gap:10px}
+.tt h3{margin:0}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px}
 .span{grid-column:1/-1}
 
@@ -1070,7 +1073,60 @@ function startTour() {
 /* ============================================================ state */
 const S = {status:{styles:{}, layouts:{}}, jobs:[], creators:[], accounts:[], overview:null, settings:null,
            view:"overview", ctab:"clips"};
-const D = {jid:null, cid:null, sig:""};
+const D = {jid:null, cid:null, sig:"", tt:{}};
+
+/* TikTok's posting rules (developers.tiktok.com/doc/content-sharing-guidelines): show the account, let the person pick
+   who can watch with nothing preselected, interactions off until ticked (greyed out when the account has them off),
+   a commercial content disclosure, and the consent line. Read fresh from TikTok each time the dialog opens. */
+const TT_WHO = {PUBLIC_TO_EVERYONE:"Everyone", MUTUAL_FOLLOW_FRIENDS:"Friends", FOLLOWER_OF_CREATOR:"Followers", SELF_ONLY:"Only me"};
+async function drawTT() {
+  const box = $("#ttbox"); if (!box) return;
+  const c = jobOf(D.jid)?.clips.find(x => x.id === D.cid);
+  const ids = $$("#clipdlg [data-pacc]:checked").map(i => i.value).filter(id => S.accounts.find(a => a.id === id)?.platform === "tiktok");
+  for (const id of ids) if (!D.tt[id]) {
+    D.tt[id] = {loading:true};
+    try { D.tt[id] = {info: await api(`/api/accounts/${encodeURIComponent(id)}/tiktok`), title: c?.title || ""}; }
+    catch (err) { D.tt[id] = {error: err.message}; }
+  }
+  if (!$("#ttbox")) return;
+  box.innerHTML = ids.map(id => {
+    const t = D.tt[id] || {}, i = t.info;
+    if (t.loading) return `<div class="tt card"><p class="help">Reading the TikTok account…</p></div>`;
+    if (t.error) return `<div class="tt card"><p class="err">TikTok: ${esc(t.error)}</p></div>`;
+    const long = i.max_seconds && c && (c.end - c.start) > i.max_seconds;
+    const sw = (k, label, off) => `<label class="ck${off ? " off" : ""}" title="${off ? "Turned off in this account's TikTok settings" : ""}"><input type="checkbox" data-tt="${k}" data-ttid="${esc(id)}" ${t[k] && !off ? "checked" : ""} ${off ? "disabled" : ""}>${label}</label>`;
+    const disc = !!t.disclose, none = disc && !t.brand_organic && !t.brand_content;
+    const label = t.brand_content ? "Your video will be labeled as 'Paid partnership'" : t.brand_organic ? "Your video will be labeled as 'Promotional content'" : "";
+    const policy = t.brand_content ? `TikTok's <a class="lnk" href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noopener">Branded Content Policy</a> and ` : "TikTok's ";
+    return `<div class="tt card">
+      <h3>TikTok · ${esc(i.nickname || i.username || "account")}${i.username ? ` <span class="sub">@${esc(i.username)}</span>` : ""}</h3>
+      ${long ? `<p class="err">This clip is longer than this account may post (${i.max_seconds} seconds). Shorten it first.</p>` : ""}
+      <label class="f">Title<input data-tt="title" data-ttid="${esc(id)}" maxlength="2200" value="${esc(t.title || "")}"></label>
+      <label class="f">Who can watch<select data-tt="privacy_level" data-ttid="${esc(id)}"><option value="" ${t.privacy_level ? "" : "selected"} disabled>Choose…</option>
+        ${i.privacy_options.map(o => `<option value="${o}" ${t.privacy_level === o ? "selected" : ""} ${o === "SELF_ONLY" && t.brand_content ? `disabled title="Branded content can't be private"` : ""}>${TT_WHO[o] || o}</option>`).join("")}</select></label>
+      <div class="row">${sw("allow_comment", "Allow comments", i.comment_disabled)}${sw("allow_duet", "Allow Duet", i.duet_disabled)}${sw("allow_stitch", "Allow Stitch", i.stitch_disabled)}</div>
+      <label class="sw"><input type="checkbox" data-tt="disclose" data-ttid="${esc(id)}" ${disc ? "checked" : ""}>Disclose video content</label>
+      <p class="help">Turn this on if the video promotes goods or services in exchange for something of value: yourself, a third party, or both.</p>
+      ${disc ? `<div class="row">${sw("brand_organic", "Your brand")}${sw("brand_content", "Branded content")}</div>
+        <p class="help">${none ? "You need to indicate if your content promotes yourself, a third party, or both." : esc(label)}</p>` : ""}
+      <p class="help">By posting, you agree to ${policy}<a class="lnk" href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noopener">Music Usage Confirmation</a>.</p>
+      <p class="help">After posting, it can take a few minutes for the video to appear on the TikTok profile.</p></div>`;
+  }).join("");
+}
+function ttChoices() {    // {account id: choices} for the ticked TikTok accounts, or a message saying what is missing
+  const out = {};
+  for (const id of $$("#clipdlg [data-pacc]:checked").map(i => i.value)) {
+    if (S.accounts.find(a => a.id === id)?.platform !== "tiktok") continue;
+    const t = D.tt[id] || {}, c = jobOf(D.jid)?.clips.find(x => x.id === D.cid);
+    if (!t.info) return t.error ? "TikTok: " + t.error : "Still reading the TikTok account. Try again in a moment.";
+    if (t.info.max_seconds && c && (c.end - c.start) > t.info.max_seconds) return `This clip is longer than the TikTok account may post (${t.info.max_seconds} s).`;
+    if (!t.privacy_level) return "Choose who can watch the TikTok post.";
+    if (t.disclose && !t.brand_organic && !t.brand_content) return "You need to indicate if your content promotes yourself, a third party, or both.";
+    out[id] = {title:t.title || "", privacy_level:t.privacy_level, disclose:!!t.disclose, brand_organic:!!(t.disclose && t.brand_organic), brand_content:!!(t.disclose && t.brand_content),
+               allow_comment:!!t.allow_comment && !t.info.comment_disabled, allow_duet:!!t.allow_duet && !t.info.duet_disabled, allow_stitch:!!t.allow_stitch && !t.info.stitch_disabled};
+  }
+  return out;
+}
 const creatorId = () => S.view.startsWith("c:") ? S.view.slice(2) : null;
 const creator = () => S.creators.find(c => c.id === creatorId());
 const jobOf = id => S.jobs.find(j => j.id === id);
@@ -2140,7 +2196,7 @@ async function drawSettings() {
 async function saveSettings() { const d = {}; $$("#sform [data-s]").forEach(i => d[i.dataset.s] = i.value); await send("/api/settings", d, "PUT"); }
 
 /* ============================================================ clip editor */
-function openClip(jid, cid) { D.jid = jid; D.cid = cid; D.sig = ""; drawClipDlg(true); $("#clipdlg").showModal(); }
+function openClip(jid, cid) { D.jid = jid; D.cid = cid; D.sig = ""; D.tt = {}; drawClipDlg(true); $("#clipdlg").showModal(); }
 function drawClipDlg(full) {
   const j = jobOf(D.jid), c = j?.clips.find(x => x.id === D.cid), dlg = $("#clipdlg");
   if (!c) { if (dlg.open) dlg.close(); return; }
@@ -2166,6 +2222,7 @@ function drawClipDlg(full) {
         <h3>Post it</h3>
         <div id="dposts" class="row" style="gap:4px"></div>
         ${S.accounts.length ? `<div class="row">${S.accounts.map(a => `<label class="ck"><input type="checkbox" data-pacc value="${esc(a.id)}">${esc(a.label)} · ${esc(a.name)}</label>`).join("")}</div>
+          <div id="ttbox"></div>
           <div class="row"><button class="btn primary" data-act="postnow">${ic("send")}Post now</button><button class="btn" data-act="postqueue">Add to queue</button></div>`
           : `<p class="help">No accounts connected yet. Connect one in Settings.</p>`}
         <div class="row" style="margin-top:auto;padding-top:8px;border-top:1px solid var(--line)">
@@ -2234,6 +2291,14 @@ document.addEventListener("dragleave", () => $(".composer")?.classList.remove("o
 document.addEventListener("drop", e => { const a = $(".composer"); if (a) { e.preventDefault(); a.classList.remove("over"); attach(e.dataTransfer.files); } });
 document.addEventListener("change", async e => {
   const t = e.target;
+  if (t.dataset.pacc !== undefined) return drawTT();
+  if (t.dataset.tt && t.dataset.ttid) {
+    const v = D.tt[t.dataset.ttid]; if (!v) return;
+    v[t.dataset.tt] = t.type === "checkbox" ? t.checked : t.value;
+    if (t.dataset.tt === "brand_content" && t.checked && v.privacy_level === "SELF_ONLY") v.privacy_level = "";
+    if (t.dataset.tt !== "title") return drawTT();
+    return;
+  }
   if (t.id === "ai_provider") { $("#ai_models").innerHTML = ""; if (S.ai && t.value !== S.ai.provider) { $("#ai_model").value = ""; $("#ai_base").value = ""; } return aiHints(); }
   if (t.dataset.sel) {
     const k = t.dataset.sel;
@@ -2476,8 +2541,9 @@ document.addEventListener("click", async e => {
     if (a === "postnow" || a === "postqueue") {
       const accs = $$("#clipdlg [data-pacc]:checked").map(i => i.value);
       if (!accs.length) return toast("Tick at least one account first.", "bad");
+      const tiktok = ttChoices(); if (typeof tiktok === "string") return toast(tiktok, "bad");
       if (a === "postnow" && !await ask("Post now?", `This clip goes to ${accs.length} account${accs.length > 1 ? "s" : ""} straight away.`, "Post now")) return;
-      const r = await send("/api/posts", {job:D.jid, clip:D.cid, accounts:accs, now:a === "postnow"});
+      const r = await send("/api/posts", {job:D.jid, clip:D.cid, accounts:accs, now:a === "postnow", tiktok});
       toast(a === "postnow" ? "Posting now" : `Queued. First post goes out ${when(r.due_at)}`, "ok"); return tick();
     }
   } catch (err) { b.disabled = false; toast(err.message, "bad"); }

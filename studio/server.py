@@ -1582,6 +1582,18 @@ def list_accounts():
     return accounts.list_accounts()
 
 
+@app.get("/api/accounts/{aid}/tiktok")
+def tiktok_account_info(aid: str):
+    """For the TikTok post page: the account's name and what TikTok lets it choose right now."""
+    acc = accounts.get(aid)
+    if not acc or acc["platform"] != "tiktok":
+        raise HTTPException(404, "No such TikTok account")
+    try:
+        return accounts.tiktok_info(acc)
+    except Exception as e:  # noqa: BLE001 - e.g. TikTok says this account can't post right now
+        raise HTTPException(409, safe.friendly(e, 300))
+
+
 @app.delete("/api/accounts/{aid}")
 def remove_account(aid: str):
     accounts.remove(aid)
@@ -1712,7 +1724,16 @@ def add_posts(body: dict = Body(...)):
     clip = next((c for c in job["clips"] if c["id"] == body.get("clip")), None) if job else None
     if not clip or clip.get("status") != "done":
         raise HTTPException(404, "That clip is not ready")
-    made = posting.enqueue(job, clip, [str(a) for a in body.get("accounts", [])][:20], now=bool(body.get("now")))
+    ids = [str(a) for a in body.get("accounts", [])][:20]
+    tt, raw = {}, body.get("tiktok") if isinstance(body.get("tiktok"), dict) else {}
+    try:
+        for aid in ids:
+            acc = accounts.get(aid)
+            if acc and acc["platform"] == "tiktok" and aid in raw:
+                tt[aid] = accounts.tiktok_choice(raw[aid])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    made = posting.enqueue(job, clip, ids, now=bool(body.get("now")), tiktok=tt)
     if not made:
         raise HTTPException(400, "Nothing was queued. Pick at least one account this clip has not already gone to.")
     return {"queued": len(made), "due_at": min(p["due_at"] for p in made)}

@@ -54,7 +54,7 @@ def _next_slot(account_id, gap_min, cap):
     return t
 
 
-def enqueue(job, clip, account_ids, now=False, due=None, caption=None, approval=False) -> list:
+def enqueue(job, clip, account_ids, now=False, due=None, caption=None, approval=False, tiktok=None) -> list:
     c = creators.get(job["creator"]) or creators.DEFAULTS
     made = []
     with _lock:
@@ -70,6 +70,8 @@ def enqueue(job, clip, account_ids, now=False, due=None, caption=None, approval=
                  "account": aid, "account_name": acc["name"], "platform": acc["platform"], "status": "approval" if approval else "scheduled",
                  "due_at": when, "caption": caption, "created": time.time(), "title": clip.get("title") or clip.get("hook") or "Clip",
                  "score": clip.get("score", 0), "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
+            if acc["platform"] == "tiktok" and (tiktok or {}).get(aid):
+                p["tt"] = tiktok[aid]      # chosen on the TikTok post page: posted straight to the profile
             _posts.append(p)
             made.append(p)
         _save()
@@ -113,7 +115,7 @@ def _post(p):
         elif acc["platform"] == "instagram":
             rid, url = accounts.instagram_upload(acc, path, cap if custom else f"{title}\n\n{cap}", job["id"])
         elif acc["platform"] == "tiktok":
-            rid, url = accounts.tiktok_upload(acc, path, cap if custom else f"{title}\n\n{cap}", creator["privacy"])
+            rid, url = accounts.tiktok_upload(acc, path, cap if custom else f"{title}\n\n{cap}", creator["privacy"], p.get("tt"))
         else:
             raise RuntimeError("That kind of account is no longer supported.")
         p.update(status="posted", posted_at=time.time(), remote_id=rid, url=url, error=None)
