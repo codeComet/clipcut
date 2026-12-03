@@ -2521,7 +2521,11 @@ document.addEventListener("click", async e => {
     if (a === "csave") return void await saveCreator();
     if (a === "cdiscard") { drawCreatorForm(); return toast("Changes discarded"); }
     if (a === "pause") { await send("/api/settings", {paused:!S.overview.paused}, "PUT"); return loadOverview(); }
-    if (a === "pcancel" || a === "pretry" || a === "papprove") { await api(`/api/posts/${d.id}/${{pcancel: "cancel", pretry: "retry", papprove: "approve"}[a]}`, {method:"POST"}); return loadOverview(); }
+    if (a === "pcancel" || a === "pretry" || a === "papprove") {
+      const r = await api(`/api/posts/${d.id}/${{pcancel: "cancel", pretry: "retry", papprove: "approve"}[a]}`, {method:"POST"});
+      if (a === "papprove") toast(r.due_at > Date.now() / 1000 + 60 ? `Approved. Goes out ${when(r.due_at)}` : "Approved. Posting now", "ok");
+      return loadOverview();
+    }
     if (a === "ssave") { await saveSettings(); toast("Saved", "ok"); return drawSettings(); }
     if (a === "plansave") {
       const p = {}; $$("#sform [data-plan]").forEach(i => { (p[i.dataset.plan] ??= {})[i.dataset.f] = Number(i.value); });

@@ -110,6 +110,24 @@ check("the poster skips posts waiting for approval", [x for x in posting._posts 
 check("approve", c.post(f"/api/posts/{pid}/approve", headers=K).status_code, 200)
 check("...then it is scheduled", next(x for x in posting._posts if x["id"] == pid)["status"], "scheduled")
 check("approving twice is refused", c.post(f"/api/posts/{pid}/approve", headers=K).status_code, 400)
+# approving several overdue posts at once: spread out on each account, never all at the same moment
+now = time.time()
+late = [{"id": f"late{i}", "user": posting._posts[0]["user"], "job": "j", "clip": f"c{i}", "creator": None, "account": "acc1",
+         "account_name": "a", "platform": "instagram", "status": "approval", "due_at": now - 3600 * (6 - i), "tries": 0} for i in range(6)]
+other = dict(late[0], id="other", account="acc2")
+posting._posts.extend(late + [other])
+times = [c.post(f"/api/posts/late{i}/approve", headers=K).json()["due_at"] for i in range(6)]
+from studio import creators
+gap = creators.DEFAULTS["post_gap_min"] * 60
+busy = sorted(times + [x["due_at"] for x in posting._posts if x["account"] == "acc1" and x["status"] in ("scheduled", "posted") and x["id"] not in {f"late{i}" for i in range(6)}])
+check("six overdue posts approved together are spread out: at least the gap between any two posts on the account",
+      min(b - a for a, b in zip(busy, busy[1:])) >= gap - 1, True)
+check("the first one goes straight away", abs(times[0] - now) < 5)
+check("another account is not held up by them", abs(c.post("/api/posts/other/approve", headers=K).json()["due_at"] - now) < 5)
+ahead = dict(late[0], id="ahead", status="approval", due_at=now + 3 * 86400)
+posting._posts.append(ahead)
+check("a post whose time is still ahead keeps its time", c.post("/api/posts/ahead/approve", headers=K).json()["due_at"], now + 3 * 86400)
+posting._posts[:] = [x for x in posting._posts if x["id"] not in {f"late{i}" for i in range(6)} | {"other", "ahead"}]
 st = c.get(f"/api/posts/{pid}/stats", headers=K).json()
 check("stats answer even before any numbers came in", (st["post_id"], st["views"], st["likes"]), (pid, None, None))
 check("cancel", c.delete(f"/api/queue/{pid}", headers=K).status_code, 200)

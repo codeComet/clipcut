@@ -1742,12 +1742,12 @@ def add_posts(body: dict = Body(...)):
 @app.post("/api/posts/{pid}/{action}")
 def post_action(pid: str, action: str):
     try:
-        {"cancel": posting.cancel, "retry": posting.retry, "approve": posting.approve}[action](pid)
+        due = {"cancel": posting.cancel, "retry": posting.retry, "approve": posting.approve}[action](pid)
     except KeyError:
         raise HTTPException(404)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True}
+    return {"ok": True, "due_at": due} if action == "approve" else {"ok": True}
 
 
 @app.post("/api/alerts/test")

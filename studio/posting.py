@@ -193,14 +193,32 @@ def listing(everything=False) -> list:
     return [public(p) for p in sorted(rows, key=lambda p: p["due_at"])][-500:]
 
 
-def approve(pid):
+def _free_time(p, gap_min) -> float:
+    """The post's own time if it is still ahead; if it is overdue, the first moment from now that keeps the creator's
+    gap to every other post on the same account. Approving a pile of overdue posts then spreads them out instead of
+    sending them all at once."""
+    if p["due_at"] > time.time():
+        return p["due_at"]
+    gap = gap_min * 60
+    taken = sorted(x.get("posted_at") or x["due_at"] for x in _posts if x is not p and x.get("user") == p.get("user")
+                   and x["account"] == p["account"] and (x["status"] in ("scheduled", "posting", "posted")))
+    t = time.time()
+    for x in taken:                      # in time order: step past every post too close to t
+        if abs(t - x) < gap:
+            t = x + gap
+    return t
+
+
+def approve(pid) -> float:
     with _lock:
         p = find(pid)
         if not p or p["status"] != "approval":
             raise ValueError("Only posts waiting for approval can be approved.")
-        p.update(status="scheduled", due_at=max(p["due_at"], time.time()))
+        c = creators.get(p.get("creator")) or creators.DEFAULTS
+        p.update(status="scheduled", due_at=_free_time(p, c["post_gap_min"]))
         _save()
     _mirror(p)
+    return p["due_at"]
 
 
 def cancel(pid):
